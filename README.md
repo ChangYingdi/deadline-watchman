@@ -24,15 +24,19 @@ thing: the one thing to do today, and why it is that one.
   internal deadline and bands items overdue / <6h / <24h / <72h /
   later. Ordering: internal deadline, then open external steps, then
   prize. The brief leads with one item and one sentence of why.
-- **Connector (read-only)**: the list is meant to live in Box and be
-  read through a Sprites connector, so OAuth credentials stay on the
-  connector/gateway side and never enter the Sprite. The interface is
-  `watchman/connectors.py`: `BoxConnector` takes a gateway fetcher
-  injected by the Sprite runtime once Box is authorized.
-  **Current state: Box is not connected yet.** Until authorization,
-  the app runs in explicit local mode (read-only local
-  `deadlines.json`) and the brief page says so — it never pretends
-  external state is fresh.
+- **Connector (read-only)**: the list lives in this GitHub repo and is
+  read from its raw URL through the Sprites GitHub connector route —
+  a plain unauthenticated HTTPS GET, so no OAuth token or API key ever
+  enters the Sprite. The interface is `watchman/connectors.py`:
+  `GitHubConnector` fetches `deadlines.json` from the public raw URL
+  (override with `GITHUB_DEADLINES_URL`), caps the payload at 256 KiB,
+  caches each fetch for 60 seconds, and validates the items list
+  before trusting it.
+  **Current state: the repo is not public yet**, so the raw fetch
+  cannot resolve and the app runs in explicit local mode (read-only
+  local `deadlines.json`); the brief page says so. Once the repo is
+  public, the same code reads the live list — it never pretends
+  external state is fresh when the fetch fails.
 - **Persistence**: local additions, reminder dedupe, and last-patrol
   time live in `state.json` (atomic writes). Sleeping through a band
   change merges missed reminders into one note instead of a storm.
@@ -71,7 +75,7 @@ python3 -m watchman.selfcheck
 
 - Local MVP: patrol engine, brief page, local CRUD overlay, degraded
   mode, zero-credential self-check — done and tested.
-- Not yet done: Sprite deployment, Box OAuth authorization and the
-  real connector call, demo video. Those need account steps outside
-  this repo; the brief will keep saying "local mode" until the Box
-  fetch actually returns data.
+- Not yet done: Sprite deployment, making this repo public so the
+  GitHub raw fetch resolves, demo video. Those need account steps
+  outside this repo; the brief will keep saying "local mode" until
+  the GitHub fetch actually returns data.

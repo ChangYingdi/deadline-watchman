@@ -36,11 +36,12 @@ thing: the one thing to do today, and why it is that one.
   (override with `GITHUB_DEADLINES_URL`), caps the payload at 256 KiB,
   caches each fetch for 60 seconds, and validates the items list
   before trusting it.
-  **Current state: the repo is not public yet**, so the raw fetch
-  cannot resolve and the app runs in explicit local mode (read-only
-  local `deadlines.json`); the brief page says so. Once the repo is
-  public, the same code reads the live list — it never pretends
-  external state is fresh when the fetch fails.
+  **Current state: this repo is public** and `/api/brief` reports
+  `source=github`, `connector_status=connected`, plus the Machines
+  connector read through the gateway (`machines.status=connected`,
+  with each app's name and state). If a fetch ever fails the app
+  degrades to explicit local mode and says so — it never pretends
+  external state is fresh.
 - **Persistence**: local additions, reminder dedupe, and last-patrol
   time live in `state.json` (atomic writes). Sleeping through a band
   change merges missed reminders into one note instead of a storm.
@@ -58,15 +59,17 @@ thing: the one thing to do today, and why it is that one.
 Requires Python 3.10+, standard library only.
 
 ```sh
-python3 run.py            # brief page on http://127.0.0.1:8080
+WATCHMAN_ALLOW_WRITES=1 python3 run.py  # local, writes on
+python3 run.py            # read-only, like the public demo
 PORT=9000 python3 run.py  # custom port
 ```
 
 Endpoints: `GET /` brief page, `GET /api/brief` JSON,
-`GET /healthz`, `POST /items` add a local deadline,
-`POST /items/delete` delete a local item, `POST /items/status`
-update a local item's status (source-list items are read-only:
-delete/status on them returns 403).
+`GET /healthz`. Writes are **off by default** (public demo is
+read-only; every POST returns 403). For local use set
+`WATCHMAN_ALLOW_WRITES=1` to enable `POST /items`,
+`POST /items/delete`, `POST /items/status` for *local* items
+(source-list items stay read-only: delete/status returns 403).
 
 ## Test
 
@@ -85,6 +88,10 @@ python3 -m watchman.selfcheck
   `/api/brief` reports the Machines connector status read through
   the Sprites gateway (`sprite.internal`, token injected by the
   gateway, never seen by this code).
-- Not yet done: making this repo public so the GitHub raw fetch
-  resolves, demo video. The brief keeps saying "local mode" until
-  the GitHub fetch actually returns data.
+- Repo is public; the GitHub raw fetch resolves and the demo
+  brief runs on the live list. Remaining: submit the Hack-mas
+  form. No demo video (the live demo is the evidence).
+- Wake-on-visit boundary, honestly: the patrol runs when the
+  brief is visited (HTTP wake-up), not on a timer, and sends no
+  push notifications. Band changes missed while asleep merge
+  into one note on the next visit instead of a storm.

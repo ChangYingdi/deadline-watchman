@@ -165,6 +165,68 @@ class LocalFileConnector:
                            detail="Read local deadlines.json (read-only).")
 
 
+DEFAULT_MACHINES_GATEWAY = (
+    "http://sprite.internal/v1/gateway/custom_api/"
+    "QL5O1H2tLoxImovhwf67MA/v1/apps?org_slug=yingdi-chang"
+)
+
+
+class MachinesConnector:
+    """Read Fly Machines app list via the Sprites connector gateway.
+
+    The gateway (sprite.internal) injects the org's read-only token;
+    no credential ever enters this process. Only GET is issued.
+    Outside a Sprite the gateway host does not resolve and the
+    status degrades honestly instead of pretending to be connected.
+    """
+
+    name = "fly_machines"
+
+    def __init__(self, url=DEFAULT_MACHINES_GATEWAY, fetcher=None,
+                 timeout=3, cache_ttl=60):
+        self.url = url
+        self._fetcher = fetcher
+        self._timeout = timeout
+        self._cache_ttl = cache_ttl
+        self._lock = threading.Lock()
+        self._cached = None
+
+    def status(self):
+        with self._lock:
+            now = time.monotonic()
+            if self._cached and now - self._cached[0] < self._cache_ttl:
+                return self._cached[1]
+            result = self._status_uncached()
+            self._cached = (now, result)
+            return result
+
+    def _status_uncached(self):
+        parts = urlsplit(self.url)
+        if not (parts.scheme == "https" or
+                (parts.scheme == "http" and
+                 parts.hostname == "sprite.internal")):
+            return {"connector": self.name, "status": "degraded",
+                    "detail": "Machines gateway URL not allowed."}
+        try:
+            payload = (self._fetcher(self.url) if self._fetcher
+                       else _fetch_raw(self.url, self._timeout))
+            if isinstance(payload, (bytes, bytearray)):
+                payload = json.loads(payload.decode("utf-8-sig"))
+            elif isinstance(payload, str):
+                payload = json.loads(payload)
+            apps = payload.get("apps") if isinstance(payload, dict) else None
+            if not isinstance(apps, list):
+                raise ValueError("no apps list")
+        except Exception as exc:
+            return {"connector": self.name, "status": "degraded",
+                    "detail": f"Machines gateway unreachable "
+                              f"({type(exc).__name__})."}
+        return {"connector": self.name, "status": "connected",
+                "apps": len(apps),
+                "detail": "Read Machines apps via Sprites connector "
+                          "gateway (read-only)."}
+
+
 def fetch_with_fallback(primary, fallback):
     """Try the external connector; degrade to local with the reason kept."""
     result = primary.fetch()

@@ -18,7 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .connectors import GitHubConnector, LocalFileConnector, fetch_with_fallback
+from .connectors import (GitHubConnector, LocalFileConnector,
+                         MachinesConnector, fetch_with_fallback)
 from .engine import patrol
 from .render import render_brief
 from .state import StateStore
@@ -29,7 +30,13 @@ BASE = Path(__file__).resolve().parent.parent
 
 class Watchman:
     def __init__(self, deadlines_path=None, state_path=None,
-                 github_fetcher=None, github_url=None):
+                 github_fetcher=None, github_url=None,
+                 machines_fetcher=None, machines_url=None):
+        self.machines = MachinesConnector(
+            **({"url": machines_url} if machines_url else
+               ({"url": os.environ["MACHINES_GATEWAY_URL"]}
+                if os.environ.get("MACHINES_GATEWAY_URL") else {})),
+            fetcher=machines_fetcher)
         self.local = LocalFileConnector(deadlines_path or BASE / "deadlines.json")
         self.github = GitHubConnector(
             **({"url": github_url} if github_url else {}),
@@ -57,7 +64,7 @@ class Watchman:
         return brief, fetch, alerts, note
 
 
-def brief_json(brief, fetch, alerts, note):
+def brief_json(brief, fetch, alerts, note, machines=None):
     def entry_dict(entry):
         data = entry["item"].to_dict()
         data.update(hours_left=entry["hours_left"], band=entry["band"],
@@ -69,6 +76,7 @@ def brief_json(brief, fetch, alerts, note):
         "source": fetch.source,
         "connector_status": fetch.status,
         "connector_detail": fetch.detail,
+        "machines": machines,
         "parse_errors": fetch.errors,
         "note": note,
         "new_alerts": len(alerts),
@@ -108,7 +116,8 @@ def make_handler(watchman):
                 if self._route == "/api/brief":
                     brief, fetch, alerts, note = watchman.run_patrol()
                     return self._send(200, json.dumps(
-                        brief_json(brief, fetch, alerts, note),
+                        brief_json(brief, fetch, alerts, note,
+                                   machines=watchman.machines.status()),
                         ensure_ascii=False), "application/json")
                 if self._route == "/":
                     brief, fetch, alerts, note = watchman.run_patrol()

@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from watchman.connectors import (GitHubConnector, LocalFileConnector,
-                                  fetch_with_fallback)
+                                  MachinesConnector, fetch_with_fallback)
 from watchman.engine import band_for, patrol
 from watchman.models import parse_item, parse_payload
 from watchman.render import render_brief
@@ -510,6 +510,26 @@ class TestSelfcheck(unittest.TestCase):
             fake = "s" + "k-" + "A" * 24
             Path(tmp, "leak.txt").write_text(fake)
             self.assertEqual(scan_tree(Path(tmp)), ["leak.txt"])
+
+
+class TestMachinesConnector(unittest.TestCase):
+    def test_connected_counts_apps(self):
+        conn = MachinesConnector(
+            fetcher=lambda url: b'{"apps": [{"id": "a"}, {"id": "b"}]}')
+        result = conn.status()
+        self.assertEqual(result["status"], "connected")
+        self.assertEqual(result["apps"], 2)
+
+    def test_unreachable_degrades(self):
+        def boom(url):
+            raise OSError("no route")
+        result = MachinesConnector(fetcher=boom).status()
+        self.assertEqual(result["status"], "degraded")
+
+    def test_plain_http_non_internal_rejected(self):
+        conn = MachinesConnector(url="http://example.com/v1/apps",
+                                 fetcher=lambda url: b'{"apps": []}')
+        self.assertEqual(conn.status()["status"], "degraded")
 
 
 if __name__ == "__main__":

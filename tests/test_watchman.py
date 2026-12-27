@@ -26,6 +26,11 @@ from watchman.state import StateStore
 NOW = datetime(2026, 12, 26, 9, 0, tzinfo=timezone.utc)  # 17:00 CST
 
 
+def offline_fetcher(url):
+    """Sealed tests: never touch live raw/gateway endpoints."""
+    raise OSError("offline in tests")
+
+
 def raw(title, hours_from_now, **kw):
     official = NOW + timedelta(hours=hours_from_now)
     base = {"title": title, "deadline_official": official.isoformat(),
@@ -218,7 +223,10 @@ class TestRenderAndServer(unittest.TestCase):
             raw(evil, 10, next_action="<b>do</b> it"),
             raw("normal", 100),
         ]}))
-        self.watchman = Watchman(self.deadlines, base / "state.json")
+        self.watchman = Watchman(self.deadlines, base / "state.json",
+                                 github_fetcher=offline_fetcher,
+                                 machines_fetcher=offline_fetcher,
+                                 allow_writes=True)
         self.server = ThreadingHTTPServer(
             ("127.0.0.1", 0), make_handler(self.watchman))
         self.port = self.server.server_address[1]
@@ -425,7 +433,10 @@ class TestHttpAdversarial1720(unittest.TestCase):
         base = Path(self.tmp.name)
         self.deadlines = base / "deadlines.json"
         self.deadlines.write_text(json.dumps({"items": [raw("normal", 100)]}))
-        self.watchman = Watchman(self.deadlines, base / "state.json")
+        self.watchman = Watchman(self.deadlines, base / "state.json",
+                                 github_fetcher=offline_fetcher,
+                                 machines_fetcher=offline_fetcher,
+                                 allow_writes=True)
         self.server = make_server(self.watchman, port=0)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -449,6 +460,13 @@ class TestHttpAdversarial1720(unittest.TestCase):
                 return resp.status, resp.read().decode()
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode()
+
+    def test_read_only_by_default_post_403(self):
+        self.watchman.allow_writes = False
+        code, _ = self.req("POST", "/items",
+                           "title=X&deadline_official=2027-01-01T00:00:00-08:00")
+        self.assertEqual(code, 403)
+        self.assertEqual(self.watchman.store.local_items(), [])
 
     def test_query_strings_route(self):
         for path in ("/healthz?x=1", "/api/brief?x=1", "/?x=1"):

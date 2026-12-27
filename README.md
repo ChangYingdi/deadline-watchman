@@ -24,10 +24,14 @@ thing: the one thing to do today, and why it is that one.
   internal deadline and bands items overdue / <6h / <24h / <72h /
   later. Ordering: internal deadline, then open external steps, then
   prize. The brief leads with one item and one sentence of why.
-- **Connector (read-only)**: the list lives in this GitHub repo and is
-  read from its raw URL through the Sprites GitHub connector route —
-  a plain unauthenticated HTTPS GET, so no OAuth token or API key ever
-  enters the Sprite. The interface is `watchman/connectors.py`:
+- **Connectors (read-only)**: the Sprites connector is Fly.io
+  Machines (read-only scope, authorized for this Sprite); the app
+  reads the Machines app list through the Sprites gateway at
+  `sprite.internal`, where the gateway injects the token — no
+  credential ever enters the Sprite. The deadline list lives in
+  this GitHub repo and is read from its raw URL with a plain
+  unauthenticated HTTPS GET. The interface is
+  `watchman/connectors.py`:
   `GitHubConnector` fetches `deadlines.json` from the public raw URL
   (override with `GITHUB_DEADLINES_URL`), caps the payload at 256 KiB,
   caches each fetch for 60 seconds, and validates the items list
@@ -75,7 +79,12 @@ python3 -m watchman.selfcheck
 
 - Local MVP: patrol engine, brief page, local CRUD overlay, degraded
   mode, zero-credential self-check — done and tested.
-- Not yet done: Sprite deployment, making this repo public so the
-  GitHub raw fetch resolves, demo video. Those need account steps
-  outside this repo; the brief will keep saying "local mode" until
+- Deployed: running in a Fly Sprite (`deadline-watchman`) with a
+  public demo URL, a $1.00 USD spend limit, and the read-only
+  Fly.io Machines Sprites connector authorized for this Sprite.
+  `/api/brief` reports the Machines connector status read through
+  the Sprites gateway (`sprite.internal`, token injected by the
+  gateway, never seen by this code).
+- Not yet done: making this repo public so the GitHub raw fetch
+  resolves, demo video. The brief keeps saying "local mode" until
   the GitHub fetch actually returns data.

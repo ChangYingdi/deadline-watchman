@@ -3,7 +3,8 @@
 GET /            brief page; visiting it wakes the patrol
 GET /api/brief   same patrol as JSON
 GET /healthz     liveness
-POST /items      add a local item (form); source list stays read-only
+POST /items      add a local item (form, writes off unless
+                 WATCHMAN_ALLOW_WRITES=1); source list read-only
 POST /items/delete   delete a local item by id (source items: 403)
 POST /items/status   update a local item's status by id (source: 403)
 
@@ -31,7 +32,12 @@ BASE = Path(__file__).resolve().parent.parent
 class Watchman:
     def __init__(self, deadlines_path=None, state_path=None,
                  github_fetcher=None, github_url=None,
-                 machines_fetcher=None, machines_url=None):
+                 machines_fetcher=None, machines_url=None,
+                 allow_writes=None):
+        # Public demo is read-only by default: POST writes need
+        # WATCHMAN_ALLOW_WRITES=1 (local use) or allow_writes=True.
+        self.allow_writes = (os.environ.get("WATCHMAN_ALLOW_WRITES") == "1"
+                             if allow_writes is None else allow_writes)
         self.machines = MachinesConnector(
             **({"url": machines_url} if machines_url else
                ({"url": os.environ["MACHINES_GATEWAY_URL"]}
@@ -129,6 +135,10 @@ def make_handler(watchman):
             return self._send(404, "not found", "text/plain")
 
         def do_POST(self):
+            if not watchman.allow_writes:
+                return self._send(403, "read-only demo: writes disabled "
+                                  "(set WATCHMAN_ALLOW_WRITES=1 locally)",
+                                  "text/plain")
             # Browsers send Origin on form POSTs; a cross-origin simple
             # request must not add/delete local items. No Origin (curl,
             # same-machine tooling) stays allowed.

@@ -221,8 +221,13 @@ class MachinesConnector:
             return {"connector": self.name, "status": "degraded",
                     "detail": f"Machines gateway unreachable "
                               f"({type(exc).__name__})."}
+        # Real work, not just a count: name each app and its state so
+        # the brief can show what the org actually runs right now.
+        detail_apps = [{"name": str(a.get("name", "?"))[:64],
+                        "status": str(a.get("status", "unknown"))[:32]}
+                       for a in apps[:20] if isinstance(a, dict)]
         return {"connector": self.name, "status": "connected",
-                "apps": len(apps),
+                "apps": len(apps), "apps_detail": detail_apps,
                 "detail": "Read Machines apps via Sprites connector "
                           "gateway (read-only)."}
 

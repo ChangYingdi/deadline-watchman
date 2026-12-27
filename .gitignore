@@ -1,0 +1,10 @@
+.env
+*.env
+*.pem
+*.key
+id_rsa*
+credentials*
+*secret*
+state.json
+__pycache__/
+*.pyc

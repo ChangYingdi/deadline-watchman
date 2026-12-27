@@ -86,7 +86,7 @@ API keys never move in.</p>
 <ul>{active_rows}</ul>
 {done_html}
 <h3>Add a local deadline</h3>
-<p>Source list (Box / deadlines.json) is read-only; additions live in
+<p>Source list (GitHub / deadlines.json) is read-only; additions live in
 local state only. Nothing is written to any external system.</p>
 <form method="post" action="/items">
 <label>Title <input name="title" required maxlength="200"></label>

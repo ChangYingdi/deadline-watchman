@@ -1,19 +1,29 @@
 """Connector interface layer (read-only).
 
-The Box connector is reached through the Sprites connector gateway:
-OAuth credentials live on the gateway/connector side and never enter
-this process. Locally (and until Box is authorized) no gateway fetcher
-is injected, so BoxConnector honestly reports itself as not connected
-and the chain degrades to the local read-only deadlines.json. Nothing
-here writes to any external system.
+The deadline list lives in a public GitHub repo and is read from its
+raw URL through the Sprites GitHub connector route: no OAuth token or
+API key ever enters this process, and nothing here writes to GitHub.
+If the raw fetch fails for any reason (repo not public yet, network,
+malformed payload) the chain degrades honestly to the local read-only
+deadlines.json and says so in the brief.
 """
 from __future__ import annotations
 
 import json
+import threading
+import time
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .models import parse_payload
+
+DEFAULT_GITHUB_URL = (
+    "https://raw.githubusercontent.com/ChangYingdi/"
+    "deadline-watchman/main/deadlines.json"
+)
+MAX_PAYLOAD_BYTES = 262_144  # 256 KiB: a deadline list, not a dump
 
 
 def _has_items_list(payload):
@@ -37,41 +47,93 @@ class FetchResult:
     detail: str = ""
 
 
-class BoxConnector:
-    """Read deadlines.json from Box via an injected gateway fetcher.
+def _fetch_raw(url, timeout):
+    """GET a public raw file; returns bytes. No credentials attached."""
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "deadline-watchman/1.0"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read(MAX_PAYLOAD_BYTES + 1)
 
-    `fetcher` is supplied by the Sprite runtime once the user has
-    authorized Box in the Sprites connector directory; it returns the
-    parsed JSON payload of the Box file. Without it, this connector is
-    not connected — it never fabricates Box data.
+
+class GitHubConnector:
+    """Read deadlines.json from a public GitHub repo raw URL.
+
+    `fetcher` is injectable for tests: it receives the URL and returns
+    bytes, text, or an already-parsed payload. The default fetcher is a
+    plain unauthenticated HTTPS GET — the repo must be public for the
+    raw URL to resolve; until then the fetch fails and the chain
+    degrades to local mode instead of pretending to be connected.
     """
 
-    name = "box"
+    name = "github"
 
-    def __init__(self, fetcher=None):
+    def __init__(self, url=DEFAULT_GITHUB_URL, fetcher=None, timeout=3,
+                 cache_ttl=60):
+        self.url = url
         self._fetcher = fetcher
+        self._timeout = timeout
+        self._cache_ttl = cache_ttl
+        self._lock = threading.Lock()
+        self._cached = None  # (monotonic_ts, FetchResult)
 
     def fetch(self):
-        if self._fetcher is None:
+        # Patrol runs on every HTTP visit; cache for cache_ttl seconds
+        # so a burst neither hammers GitHub nor serializes on the
+        # network timeout. Degraded results are cached too.
+        with self._lock:
+            now = time.monotonic()
+            if self._cached and now - self._cached[0] < self._cache_ttl:
+                return self._cached[1]
+            result = self._fetch_uncached()
+            self._cached = (now, result)
+            return result
+
+    def _fetch_uncached(self):
+        if urlsplit(self.url).scheme != "https":
             return FetchResult(
-                [], "box", "degraded",
-                detail="Box connector not connected yet; local mode.",
+                [], "github", "degraded",
+                detail="GitHub source URL is not https; local mode.",
             )
         try:
-            payload = self._fetcher("deadlines.json")
-        except Exception as exc:  # gateway/network failure: degrade, don't crash
+            if self._fetcher is not None:
+                payload = self._fetcher(self.url)
+            else:
+                payload = _fetch_raw(self.url, self._timeout)
+        except Exception as exc:  # network/HTTP failure: degrade, don't crash
             return FetchResult(
-                [], "box", "degraded",
-                detail=f"Box fetch failed ({type(exc).__name__}); local mode.",
+                [], "github", "degraded",
+                detail=f"GitHub fetch failed ({type(exc).__name__}); local mode.",
             )
+        if isinstance(payload, (bytes, bytearray)):
+            if len(payload) > MAX_PAYLOAD_BYTES:
+                return FetchResult(
+                    [], "github", "degraded",
+                    detail="GitHub file too large; local mode.",
+                )
+            try:
+                payload = payload.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                return FetchResult(
+                    [], "github", "degraded",
+                    detail="GitHub file is not UTF-8; local mode.",
+                )
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError:
+                return FetchResult(
+                    [], "github", "degraded",
+                    detail="GitHub file is not valid JSON; local mode.",
+                )
         if not _has_items_list(payload):
             return FetchResult(
-                [], "box", "degraded",
-                detail="Box file did not contain an items list; local mode.",
+                [], "github", "degraded",
+                detail="GitHub file did not contain an items list; local mode.",
             )
         items, errors = parse_payload(payload, origin="source")
-        return FetchResult(items, "box", "connected", errors=errors,
-                           detail="Read deadlines.json from Box (read-only).")
+        return FetchResult(
+            items, "github", "connected", errors=errors,
+            detail="Read deadlines.json from GitHub (read-only).")
 
 
 class LocalFileConnector:

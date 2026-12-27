@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .connectors import BoxConnector, LocalFileConnector, fetch_with_fallback
+from .connectors import GitHubConnector, LocalFileConnector, fetch_with_fallback
 from .engine import patrol
 from .render import render_brief
 from .state import StateStore
@@ -28,14 +28,17 @@ BASE = Path(__file__).resolve().parent.parent
 
 
 class Watchman:
-    def __init__(self, deadlines_path=None, state_path=None, box_fetcher=None):
+    def __init__(self, deadlines_path=None, state_path=None,
+                 github_fetcher=None, github_url=None):
         self.local = LocalFileConnector(deadlines_path or BASE / "deadlines.json")
-        self.box = BoxConnector(fetcher=box_fetcher)
+        self.github = GitHubConnector(
+            **({"url": github_url} if github_url else {}),
+            fetcher=github_fetcher)
         self.store = StateStore(state_path or BASE / "state.json")
 
     def run_patrol(self, now=None):
         now = now or datetime.now(timezone.utc)
-        fetch = fetch_with_fallback(self.box, self.local)
+        fetch = fetch_with_fallback(self.github, self.local)
         items = fetch.items + self.store.local_items()
         brief = patrol(items, now)
         alerts, note = self.store.reconcile(brief, now)
@@ -185,6 +188,7 @@ def main():
     watchman = Watchman(
         deadlines_path=os.environ.get("DEADLINES_PATH") or None,
         state_path=os.environ.get("STATE_PATH") or None,
+        github_url=os.environ.get("GITHUB_DEADLINES_URL") or None,
     )
     server = make_server(watchman, port=port)
     print(f"Deadline Watchman listening on 127.0.0.1:{port}", flush=True)

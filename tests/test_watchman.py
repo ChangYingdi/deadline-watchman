@@ -14,7 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from watchman.connectors import BoxConnector, LocalFileConnector, fetch_with_fallback
+from watchman.connectors import (GitHubConnector, LocalFileConnector,
+                                  fetch_with_fallback)
 from watchman.engine import band_for, patrol
 from watchman.models import parse_item, parse_payload
 from watchman.render import render_brief
@@ -120,33 +121,39 @@ class TestConnectors(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_box_not_connected_degrades_to_local_honestly(self):
-        result = fetch_with_fallback(BoxConnector(), LocalFileConnector(self.path))
+    def test_github_unreachable_degrades_to_local_honestly(self):
+        def fetcher(url):
+            raise OSError("404: repo not public yet")
+        result = fetch_with_fallback(
+            GitHubConnector(fetcher=fetcher), LocalFileConnector(self.path))
         self.assertEqual(result.status, "degraded")
         self.assertEqual(result.source, "local")
-        self.assertIn("not connected", result.detail)
+        self.assertIn("GitHub fetch failed", result.detail)
         self.assertEqual([i.title for i in result.items], ["local-one"])
 
-    def test_box_gateway_fetcher_is_used_read_only(self):
+    def test_github_raw_fetcher_is_used_read_only(self):
         seen = []
 
-        def fetcher(filename):
-            seen.append(filename)
-            return {"items": [raw("from-box", 30)]}
+        def fetcher(url):
+            seen.append(url)
+            return {"items": [raw("from-github", 30)]}
 
         result = fetch_with_fallback(
-            BoxConnector(fetcher=fetcher), LocalFileConnector(self.path))
+            GitHubConnector(fetcher=fetcher), LocalFileConnector(self.path))
         self.assertEqual(result.status, "connected")
-        self.assertEqual(result.source, "box")
-        self.assertEqual(seen, ["deadlines.json"])
-        self.assertEqual(result.items[0].title, "from-box")
+        self.assertEqual(result.source, "github")
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0].startswith(
+            "https://raw.githubusercontent.com/"))
+        self.assertTrue(seen[0].endswith("/deadlines.json"))
+        self.assertEqual(result.items[0].title, "from-github")
 
-    def test_box_failure_degrades_without_leaking(self):
-        def fetcher(filename):
+    def test_github_failure_degrades_without_leaking(self):
+        def fetcher(url):
             raise RuntimeError("token=should-not-leak")
 
         result = fetch_with_fallback(
-            BoxConnector(fetcher=fetcher), LocalFileConnector(self.path))
+            GitHubConnector(fetcher=fetcher), LocalFileConnector(self.path))
         self.assertEqual(result.status, "degraded")
         self.assertNotIn("should-not-leak", result.detail)
 
@@ -317,21 +324,57 @@ class TestAdversarial1720(unittest.TestCase):
         items, _ = parse_payload({"items": [raw("micro", 10, prize_usd=0.001)]})
         self.assertNotIn("$0.00 USD", patrol(items, NOW)["today_reason"])
 
-    def test_box_malformed_payload_degrades_to_local(self):
+    def test_github_malformed_payload_degrades_to_local(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "deadlines.json"
             path.write_text(json.dumps({"items": [raw("local-one", 50)]}))
             for payload in ("raw text", 42, {"nope": []}, {"items": "x"}):
                 result = fetch_with_fallback(
-                    BoxConnector(fetcher=lambda name, p=payload: p),
+                    GitHubConnector(fetcher=lambda url, p=payload: p),
                     LocalFileConnector(path))
                 self.assertEqual(result.status, "degraded", payload)
                 self.assertEqual([i.title for i in result.items], ["local-one"])
-            # A legitimately empty Box list is still connected.
+            # A legitimately empty GitHub list is still connected.
             result = fetch_with_fallback(
-                BoxConnector(fetcher=lambda name: {"items": []}),
+                GitHubConnector(fetcher=lambda url: {"items": []}),
                 LocalFileConnector(path))
-            self.assertEqual((result.source, result.status), ("box", "connected"))
+            self.assertEqual((result.source, result.status), ("github", "connected"))
+
+    def test_github_raw_bytes_and_text_json(self):
+        body = json.dumps({"items": [raw("raw-bytes", 30)]})
+        for payload in (body.encode(), b"\xef\xbb\xbf" + body.encode(), body):
+            result = GitHubConnector(
+                fetcher=lambda url, p=payload: p).fetch()
+            self.assertEqual((result.source, result.status),
+                             ("github", "connected"))
+            self.assertEqual(result.items[0].title, "raw-bytes")
+
+    def test_github_rejects_non_https_and_bad_payloads(self):
+        called = []
+        result = GitHubConnector(
+            url="http://raw.githubusercontent.com/x/y/main/deadlines.json",
+            fetcher=lambda url: called.append(url)).fetch()
+        self.assertEqual(result.status, "degraded")
+        self.assertEqual(called, [])  # never fetched over plain http
+        for payload in ("not json {", b"\xff\xfe{}", b"x" * 262_145):
+            result = GitHubConnector(
+                fetcher=lambda url, p=payload: p).fetch()
+            self.assertEqual(result.status, "degraded", payload[:20])
+            self.assertEqual(result.items, [])
+
+    def test_github_fetch_is_cached_within_ttl(self):
+        calls = []
+
+        def fetcher(url):
+            calls.append(url)
+            return {"items": [raw("cached", 30)]}
+
+        connector = GitHubConnector(fetcher=fetcher)
+        first = connector.fetch()
+        second = connector.fetch()
+        self.assertEqual(len(calls), 1)
+        self.assertIs(first, second)
+        self.assertEqual(second.items[0].title, "cached")
 
     def test_local_bom_and_scalar_json(self):
         with tempfile.TemporaryDirectory() as tmp:

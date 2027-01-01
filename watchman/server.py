@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 from .connectors import (GitHubConnector, LocalFileConnector,
                          MachinesConnector, fetch_with_fallback)
 from .engine import patrol
+from .notify import Notifier, PatrolTimer
 from .render import render_brief
 from .state import StateStore
 
@@ -33,7 +35,8 @@ class Watchman:
     def __init__(self, deadlines_path=None, state_path=None,
                  github_fetcher=None, github_url=None,
                  machines_fetcher=None, machines_url=None,
-                 allow_writes=None):
+                 allow_writes=None, webhook_url=None,
+                 webhook_sender=None):
         # Public demo is read-only by default: POST writes need
         # WATCHMAN_ALLOW_WRITES=1 (local use) or allow_writes=True.
         self.allow_writes = (os.environ.get("WATCHMAN_ALLOW_WRITES") == "1"
@@ -48,13 +51,23 @@ class Watchman:
             **({"url": github_url} if github_url else {}),
             fetcher=github_fetcher)
         self.store = StateStore(state_path or BASE / "state.json")
+        self.notifier = Notifier(
+            url=webhook_url or os.environ.get("WATCHMAN_WEBHOOK_URL"),
+            sender=webhook_sender)
 
     def run_patrol(self, now=None):
         now = now or datetime.now(timezone.utc)
         fetch = fetch_with_fallback(self.github, self.local)
-        items = fetch.items + self.store.local_items()
+        local_items, local_errors = self.store.local_items_with_errors()
+        if local_errors:
+            # Copy, never mutate: fetch may be the connector's cached
+            # result shared across patrols, and appending in place
+            # would grow its error list on every visit.
+            fetch = replace(fetch, errors=fetch.errors + local_errors)
+        items = fetch.items + local_items
         brief = patrol(items, now)
         alerts, note = self.store.reconcile(brief, now)
+        self.notifier.push_alerts(alerts, now)
         if self.store.recovered_from_corruption:
             note = (note + " State file was corrupt and has been rebuilt.").strip()
         # Structured patrol log: counts and today's title only,
@@ -70,7 +83,7 @@ class Watchman:
         return brief, fetch, alerts, note
 
 
-def brief_json(brief, fetch, alerts, note, machines=None):
+def brief_json(brief, fetch, alerts, note, machines=None, notify=None):
     def entry_dict(entry):
         data = entry["item"].to_dict()
         data.update(hours_left=entry["hours_left"], band=entry["band"],
@@ -83,6 +96,7 @@ def brief_json(brief, fetch, alerts, note, machines=None):
         "connector_status": fetch.status,
         "connector_detail": fetch.detail,
         "machines": machines,
+        "notify": notify,
         "parse_errors": fetch.errors,
         "note": note,
         "new_alerts": len(alerts),
@@ -105,6 +119,8 @@ def make_handler(watchman):
                 self.send_response(code)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError):
@@ -123,12 +139,15 @@ def make_handler(watchman):
                     brief, fetch, alerts, note = watchman.run_patrol()
                     return self._send(200, json.dumps(
                         brief_json(brief, fetch, alerts, note,
-                                   machines=watchman.machines.status()),
+                                   machines=watchman.machines.status(),
+                                   notify=watchman.notifier.status()),
                         ensure_ascii=False), "application/json")
                 if self._route == "/":
                     brief, fetch, alerts, note = watchman.run_patrol()
                     return self._send(200, render_brief(
-                        brief, fetch, fetch.errors, note, alerts))
+                        brief, fetch, fetch.errors, note, alerts,
+                        machines=watchman.machines.status(),
+                        notify=watchman.notifier.status()))
             except Exception:
                 # Never drop the connection or leak internals.
                 return self._send(500, "internal error", "text/plain")
@@ -210,6 +229,12 @@ def main():
         github_url=os.environ.get("GITHUB_DEADLINES_URL") or None,
     )
     server = make_server(watchman, port=port)
+    # Timer patrol: alerts push without waiting for a visit.
+    try:
+        interval = int(os.environ.get("WATCHMAN_PATROL_SECONDS", "900"))
+    except ValueError:
+        interval = 900
+    PatrolTimer(watchman, interval=interval).start()
     print(f"Deadline Watchman listening on 127.0.0.1:{port}", flush=True)
     server.serve_forever()
 

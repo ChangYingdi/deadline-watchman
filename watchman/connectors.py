@@ -50,7 +50,8 @@ class FetchResult:
 def _fetch_raw(url, timeout):
     """GET a public raw file; returns bytes. No credentials attached."""
     request = urllib.request.Request(
-        url, headers={"User-Agent": "deadline-watchman/1.0"})
+        url, headers={"User-Agent": "deadline-watchman/1.0",
+                 "Cache-Control": "no-cache", "Pragma": "no-cache"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read(MAX_PAYLOAD_BYTES + 1)
 
@@ -214,20 +215,54 @@ class MachinesConnector:
                 payload = json.loads(payload.decode("utf-8-sig"))
             elif isinstance(payload, str):
                 payload = json.loads(payload)
-            apps = payload.get("apps") if isinstance(payload, dict) else None
+            apps = payload.get("apps") if isinstance(payload, dict) else payload
             if not isinstance(apps, list):
                 raise ValueError("no apps list")
         except Exception as exc:
             return {"connector": self.name, "status": "degraded",
                     "detail": f"Machines gateway unreachable "
                               f"({type(exc).__name__})."}
-        # Real work, not just a count: name each app and its state so
-        # the brief can show what the org actually runs right now.
-        detail_apps = [{"name": str(a.get("name", "?"))[:64],
-                        "status": str(a.get("status", "unknown"))[:32]}
-                       for a in apps[:20] if isinstance(a, dict)]
+        # Real work, not just a count: name each app, its state, how
+        # many machines back it and whether it is deployed, so the
+        # brief shows what the org actually runs right now. Fields
+        # the API omits stay absent — never invented. An org with no
+        # Fly app honestly reports apps=0 (a Sprite is not an app).
+        # Aggregates cover every well-formed app; only the display
+        # rows are capped. Truncating the aggregates at the display
+        # cap made apps / apps_by_status / machines_total disagree
+        # past 20 apps, and malformed non-dict entries inflated the
+        # app count without appearing anywhere else.
+        detail_apps = []
+        by_status = {}
+        machines_total = 0
+        app_count = 0
+        for a in apps:
+            if not isinstance(a, dict):
+                continue
+            app_count += 1
+            status = str(a.get("status", "unknown"))[:32]
+            by_status[status] = by_status.get(status, 0) + 1
+            count = a.get("machine_count")
+            valid_count = (isinstance(count, int)
+                           and not isinstance(count, bool)
+                           and 0 <= count <= 100_000)
+            if valid_count:
+                machines_total += count
+            if len(detail_apps) >= 20:
+                continue
+            entry = {"name": str(a.get("name", "?"))[:64],
+                     "status": status}
+            if valid_count:
+                entry["machine_count"] = count
+            if isinstance(a.get("deployed"), bool):
+                entry["deployed"] = a["deployed"]
+            if a.get("created_at"):
+                entry["created_at"] = str(a["created_at"])[:40]
+            detail_apps.append(entry)
         return {"connector": self.name, "status": "connected",
-                "apps": len(apps), "apps_detail": detail_apps,
+                "apps": app_count, "apps_detail": detail_apps,
+                "apps_by_status": by_status,
+                "machines_total": machines_total,
                 "detail": "Read Machines apps via Sprites connector "
                           "gateway (read-only)."}
 

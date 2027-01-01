@@ -38,7 +38,8 @@ def _row(entry):
     )
 
 
-def render_brief(brief, fetch, parse_errors=(), note="", new_alerts=()):
+def render_brief(brief, fetch, parse_errors=(), note="", new_alerts=(),
+                 machines=None, notify=None):
     today = brief["today"]
     if today:
         item = today["item"]
@@ -56,6 +57,37 @@ def render_brief(brief, fetch, parse_errors=(), note="", new_alerts=()):
         if fetch.status != "connected"
         else f"<p>Data source: {html.escape(fetch.source)} · {html.escape(fetch.detail)}</p>"
     )
+    if machines:
+        rows = "".join(
+            f"<li>{html.escape(str(a.get('name', '?')))} "
+            f"({html.escape(str(a.get('status', 'unknown')))}"
+            + (f", {a['machine_count']} machine(s)"
+               if isinstance(a.get("machine_count"), int) else "")
+            + (", deployed" if a.get("deployed") else "")
+            + ")</li>"
+            for a in machines.get("apps_detail", []))
+        summary = ""
+        if machines.get("status") == "connected":
+            summary = (f" · {machines.get('apps', 0)} app(s), "
+                       f"{machines.get('machines_total', 0)} machine(s) total")
+            if not rows:
+                rows = ("<li>No Fly app in this org yet — a Sprite is "
+                        "not an app, so this honestly reads zero.</li>")
+        machines_html = (
+            f"<p>Fly.io Machines connector (read-only, via Sprites "
+            f"gateway): {html.escape(str(machines.get('status', '?')))}"
+            f"{summary}</p><ul>{rows}</ul>")
+    else:
+        machines_html = ""
+    if notify is not None:
+        notify_html = (
+            "<p>Push notifications: webhook configured — band changes "
+            "push on the patrol timer, no visit needed.</p>"
+            if notify.get("configured") else
+            "<p>Push notifications: not configured "
+            "(set WATCHMAN_WEBHOOK_URL); alerts wait in this brief.</p>")
+    else:
+        notify_html = ""
     errors_html = (
         f"<p>{len(parse_errors)} entr(ies) failed to parse and were skipped.</p>"
         if parse_errors else ""
@@ -70,6 +102,7 @@ def render_brief(brief, fetch, parse_errors=(), note="", new_alerts=()):
     done_html = f"<h3>Submitted / closed</h3><ul>{done_rows}</ul>" if done_rows else ""
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Deadline Watchman</title>
 <style>
 body{{font-family:system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}
@@ -80,7 +113,7 @@ label{{display:block;margin:.4rem 0}} input,select{{width:100%;padding:.35rem}}
 <h1>Deadline Watchman</h1>
 <p>Your deadlines live in a Sprite that never sleeps on them — and your
 API keys never move in.</p>
-{degraded}{note_html}{alerts_html}{errors_html}
+{degraded}{machines_html}{notify_html}{note_html}{alerts_html}{errors_html}
 {today_html}
 <h3>All active deadlines (internal deadline order)</h3>
 <ul>{active_rows}</ul>

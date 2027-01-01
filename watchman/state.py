@@ -88,10 +88,20 @@ class StateStore:
 
     # --- local CRUD overlay (source list stays read-only) ---
     def local_items(self):
+        return self.local_items_with_errors()[0]
+
+    def local_items_with_errors(self):
+        """Parsed local items plus one error string per skipped entry.
+
+        A hand-edited or torn local entry must surface in the brief's
+        parse-error count, never vanish silently: a watched deadline
+        disappearing with zero errors reported is the exact failure
+        this app exists to prevent.
+        """
         with self._lock:
-            items, _ = parse_payload(
+            items, errors = parse_payload(
                 {"items": list(self.data["local_items"])}, origin="local")
-            return items
+            return items, [f"local {e}" for e in errors]
 
     def add_local(self, raw):
         with self._lock:

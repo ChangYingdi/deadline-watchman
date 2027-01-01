@@ -228,7 +228,7 @@ def main():
         state_path=os.environ.get("STATE_PATH") or None,
         github_url=os.environ.get("GITHUB_DEADLINES_URL") or None,
     )
-    server = make_server(watchman, port=port)
+    server = make_server(watchman,host=os.environ.get("HOST", "0.0.0.0"),  port=port)
     # Timer patrol: alerts push without waiting for a visit.
     try:
         interval = int(os.environ.get("WATCHMAN_PATROL_SECONDS", "900"))

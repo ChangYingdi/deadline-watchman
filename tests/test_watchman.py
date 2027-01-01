@@ -14,13 +14,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from watchman import connectors as connectors_mod
 from watchman.connectors import (GitHubConnector, LocalFileConnector,
                                   MachinesConnector, fetch_with_fallback)
 from watchman.engine import band_for, patrol
 from watchman.models import parse_item, parse_payload
+from watchman.notify import Notifier, PatrolTimer, alert_payload
 from watchman.render import render_brief
 from watchman.selfcheck import scan_tree
-from watchman.server import Watchman, make_handler, make_server
+from watchman.server import Watchman, brief_json, make_handler, make_server
 from watchman.state import StateStore
 
 NOW = datetime(2026, 12, 26, 9, 0, tzinfo=timezone.utc)  # 17:00 CST
@@ -200,6 +202,30 @@ class TestState(unittest.TestCase):
         store = StateStore(self.path)
         self.assertTrue(store.recovered_from_corruption)
         self.assertEqual(store.local_items(), [])
+
+    def test_broken_local_item_surfaces_in_parse_errors(self):
+        # A local entry that fails to parse must be counted in the
+        # brief's parse errors, not vanish silently; and repeat
+        # patrols must not grow the cached fetch result's error list.
+        self.path.write_text(json.dumps({
+            "local_items": [raw("valid local", 100),
+                            {"title": "broken local",
+                             "deadline_official": "not-a-date"}],
+            "reminded": [], "last_patrol": None}))
+        deadlines = Path(self.tmp.name) / "deadlines.json"
+        deadlines.write_text('{"items": []}')
+        watchman = Watchman(deadlines, self.path,
+                            github_fetcher=lambda url: {"items": []},
+                            machines_fetcher=offline_fetcher)
+        brief, fetch, alerts, note = watchman.run_patrol(now=NOW)
+        self.assertEqual([e["item"].title for e in brief["active"]],
+                         ["valid local"])
+        self.assertEqual(len(fetch.errors), 1)
+        self.assertIn("local", fetch.errors[0])
+        self.assertEqual(len(brief_json(brief, fetch, alerts, note)
+                             ["parse_errors"]), 1)
+        _, fetch2, _, _ = watchman.run_patrol(now=NOW)
+        self.assertEqual(len(fetch2.errors), 1)
 
     def test_reminder_dedupe_and_missed_patrol_merge(self):
         store = StateStore(self.path)
@@ -548,6 +574,140 @@ class TestMachinesConnector(unittest.TestCase):
         conn = MachinesConnector(url="http://example.com/v1/apps",
                                  fetcher=lambda url: b'{"apps": []}')
         self.assertEqual(conn.status()["status"], "degraded")
+
+
+class TestPerfectPolish20261227(unittest.TestCase):
+    def test_fetch_raw_sends_no_cache_headers(self):
+        seen = {}
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n): return b"{}"
+        orig = connectors_mod.urllib.request.urlopen
+        def fake(req, timeout=None):
+            seen.update(req.headers); return Resp()
+        connectors_mod.urllib.request.urlopen = fake
+        try:
+            connectors_mod._fetch_raw("https://example.com/x.json", 3)
+        finally:
+            connectors_mod.urllib.request.urlopen = orig
+        self.assertEqual(seen.get("Cache-control"), "no-cache")
+        self.assertEqual(seen.get("Pragma"), "no-cache")
+
+    def test_homepage_shows_machines_and_escapes(self):
+        items, _ = parse_payload({"items": [raw("x", 30)]}, origin="source")
+        brief = patrol(items, NOW)
+        fetch = GitHubConnector(fetcher=lambda u: {"items": []}).fetch()
+        page = render_brief(brief, fetch, machines={
+            "status": "connected",
+            "apps_detail": [{"name": "<b>app</b>", "status": "started"}]})
+        self.assertIn("Machines connector (read-only", page)
+        self.assertIn("&lt;b&gt;app&lt;/b&gt; (started)", page)
+        self.assertIn('name="viewport"', page)
+
+    def test_shipped_deadlines_fly_item_is_submitted_and_exact(self):
+        data = json.loads(Path(__file__).resolve().parent.parent
+                          .joinpath("deadlines.json").read_text())
+        fly = data["items"][0]
+        self.assertEqual(fly["deadline_official"],
+                         "2027-01-01T23:59:00-08:00")
+        self.assertEqual(fly["status"], "submitted")
+        self.assertEqual(fly["external_open_items"], 0)
+        self.assertIn("Submitted 2026-12-27", fly["next_action"])
+
+
+class TestPush90(unittest.TestCase):
+    def _alerts(self, hours=3):
+        items, _ = parse_payload({"items": [raw("urgent thing", hours)]},
+                                 origin="source")
+        return patrol(items, NOW)["active"]
+
+    def test_webhook_pushes_once_per_alert(self):
+        sent = []
+        n = Notifier(url="https://hooks.example.com/x",
+                     sender=lambda u, p: sent.append(p) or 200)
+        self.assertTrue(n.configured)
+        self.assertEqual(n.push_alerts(self._alerts(), NOW), 1)
+        self.assertIn("urgent thing", sent[0]["text"])
+        self.assertEqual(n.status()["last"]["sent"], 1)
+        self.assertNotIn("hooks.example.com", json.dumps(n.status()))
+
+    def test_overdue_webhook_text_says_passed_not_negative_away(self):
+        # Overdue is the highest push band; "-5.0h away" reads as
+        # future time. Just-overdue must not render "-0.0h" either.
+        for hours, fragment in ((-5, "passed 5.0h ago"),
+                                (-0.001, "ago")):
+            payload = alert_payload(self._alerts(hours)[0], NOW)
+            self.assertEqual(payload["band"], "overdue")
+            self.assertIn(fragment, payload["text"])
+            self.assertNotIn("away", payload["text"])
+            self.assertNotIn("-0.0h", payload["text"])
+        future = alert_payload(self._alerts(3)[0], NOW)
+        self.assertIn("3.0h away", future["text"])
+
+    def test_unconfigured_and_http_send_nothing(self):
+        for url in (None, "http://hooks.example.com/x"):
+            n = Notifier(url=url, sender=lambda u, p: 200)
+            self.assertFalse(n.configured)
+            self.assertEqual(n.push_alerts(self._alerts(), NOW), 0)
+
+    def test_sender_failure_recorded_not_raised(self):
+        def boom(u, p):
+            raise OSError("down")
+        n = Notifier(url="https://hooks.example.com/x", sender=boom)
+        self.assertEqual(n.push_alerts(self._alerts(), NOW), 0)
+        self.assertFalse(n.status()["last"]["ok"])
+
+    def test_patrol_timer_floor_and_stop(self):
+        calls = []
+        class Fake:
+            def run_patrol(self):
+                calls.append(1)
+        timer = PatrolTimer(Fake(), interval=1)
+        self.assertEqual(timer.interval, 60)
+        timer.start(); timer.stop()
+
+    def test_machines_rich_fields_and_summary(self):
+        payload = {"apps": [
+            {"name": "a", "status": "deployed", "machine_count": 2,
+             "deployed": True, "created_at": "2026-12-27T00:00:00Z"},
+            {"name": "b", "status": "suspended", "machine_count": 1},
+            {"name": "c", "status": "deployed", "machine_count": "x"}]}
+        r = MachinesConnector(fetcher=lambda u: payload).status()
+        self.assertEqual(r["apps"], 3)
+        self.assertEqual(r["machines_total"], 3)
+        self.assertEqual(r["apps_by_status"],
+                         {"deployed": 2, "suspended": 1})
+        self.assertNotIn("machine_count", r["apps_detail"][2])
+
+    def test_machines_aggregates_not_truncated_at_display_cap(self):
+        # Past 20 apps the totals must still agree with each other;
+        # only apps_detail rows are capped. Malformed non-dict
+        # entries must not inflate the app count.
+        payload = {"apps": [
+            {"name": f"app-{i}", "status": "deployed",
+             "machine_count": 2} for i in range(25)
+        ] + ["not-an-app", 42]}
+        r = MachinesConnector(fetcher=lambda u: payload).status()
+        self.assertEqual(r["apps"], 25)
+        self.assertEqual(sum(r["apps_by_status"].values()), 25)
+        self.assertEqual(r["machines_total"], 50)
+        self.assertEqual(len(r["apps_detail"]), 20)
+
+    def test_machines_zero_apps_honest(self):
+        r = MachinesConnector(fetcher=lambda u: {"apps": []}).status()
+        self.assertEqual((r["status"], r["apps"], r["machines_total"]),
+                         ("connected", 0, 0))
+
+    def test_media_files_exist_and_labelled(self):
+        media = Path(__file__).resolve().parent.parent / "media"
+        for name in ("01-brief.png", "02-machines-sample.png",
+                     "03-push.png", "demo-15s.mp4"):
+            f = media / name
+            self.assertTrue(f.exists() and f.stat().st_size > 1000, name)
+        script = (media.parent / "tools" / "make_media.py").read_text()
+        self.assertIn("SAMPLE payload", script)
+        self.assertIn("local render", script)
 
 
 if __name__ == "__main__":

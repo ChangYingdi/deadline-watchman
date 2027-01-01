@@ -1,14 +1,14 @@
 {
   "items": [
     {
-      "deadline_note": "before midnight PST on Friday, January 1, 2027",
-      "deadline_official": "2027-01-01T00:00:00-08:00",
-      "external_open_items": 1,
+      "deadline_note": "11:59 PM Pacific, Friday, January 1, 2027",
+      "deadline_official": "2027-01-01T23:59:00-08:00",
+      "external_open_items": 0,
       "internal_deadline": "2026-12-30T16:00:00+08:00",
-      "next_action": "Submit the Hack-mas form (demo, public repo, X post and read-only connector all live)",
+      "next_action": "Submitted 2026-12-27; results by January 7, 2027",
       "prize_usd": 6500.0,
-      "status": "in_progress",
-      "title": "Fly.io Hack-mas submission (internal deadline)"
+      "status": "submitted",
+      "title": "Fly.io Hack-mas submission"
     },
     {
       "deadline_note": "official close",

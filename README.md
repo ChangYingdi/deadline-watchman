@@ -20,7 +20,8 @@ thing: the one thing to do today, and why it is that one.
   deadline (default: 48h before the official one), an optional prize
   in USD, the next action, a status, and a count of still-open
   external steps.
-- **Patrol**: every wake-up (HTTP visit) recomputes hours to each
+- **Patrol**: a background timer (default 15 min,
+  `WATCHMAN_PATROL_SECONDS`) plus every HTTP visit recomputes hours to each
   internal deadline and bands items overdue / <6h / <24h / <72h /
   later. Ordering: internal deadline, then open external steps, then
   prize. The brief leads with one item and one sentence of why.
@@ -34,7 +35,8 @@ thing: the one thing to do today, and why it is that one.
   `watchman/connectors.py`:
   `GitHubConnector` fetches `deadlines.json` from the public raw URL
   (override with `GITHUB_DEADLINES_URL`), caps the payload at 256 KiB,
-  caches each fetch for 60 seconds, and validates the items list
+  caches each fetch for 60 seconds, sends `Cache-Control: no-cache`
+  so a CDN copy cannot serve a stale list, and validates the items list
   before trusting it.
   **Current state: this repo is public** and `/api/brief` reports
   `source=github`, `connector_status=connected`, plus the Machines
@@ -50,7 +52,11 @@ thing: the one thing to do today, and why it is that one.
   system.
 - **Safety**: external list content is data, never instructions —
   titles are escaped at render and cannot change patrol logic. The
-  brief never echoes account identifiers. `python3 -m
+  brief never echoes account identifiers. **Push**: set
+  `WATCHMAN_WEBHOOK_URL` (https only) and each item entering
+  overdue/<6h/<24h is POSTed once per band as Slack/Discord/ntfy
+  JSON (`watchman/notify.py`); the URL is never logged or rendered,
+  and unconfigured means no push — the brief says so. `python3 -m
   watchman.selfcheck` lists credential-shaped env var *names* (never
   values) and scans the tree for secret-shaped strings.
 
@@ -89,9 +95,14 @@ python3 -m watchman.selfcheck
   the Sprites gateway (`sprite.internal`, token injected by the
   gateway, never seen by this code).
 - Repo is public; the GitHub raw fetch resolves and the demo
-  brief runs on the live list. Remaining: submit the Hack-mas
-  form. No demo video (the live demo is the evidence).
-- Wake-on-visit boundary, honestly: the patrol runs when the
-  brief is visited (HTTP wake-up), not on a timer, and sends no
-  push notifications. Band changes missed while asleep merge
-  into one note on the next visit instead of a storm.
+  brief runs on the live list. The Hack-mas form was submitted on
+  2026-12-27; results are due by January 7, 2027. Judge media in
+  `media/` (three frames + 15s slideshow, rendered locally from
+  real patrol output by `tools/make_media.py`; the Machines frame
+  is a labelled SAMPLE because this org honestly has zero Fly
+  apps — a Sprite is not an app).
+- Push boundary, honestly: timer patrol + webhook push are built
+  and tested locally; the live Sprite gets them on the next
+  token-approved redeploy, and a webhook URL must be configured
+  there before anything is actually pushed. Band changes missed
+  while asleep merge into one note instead of a storm.
